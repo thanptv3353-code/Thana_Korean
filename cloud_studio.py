@@ -55,6 +55,14 @@ def create_app():
     with sqlite3.connect(database) as db:
         db.execute('CREATE TABLE IF NOT EXISTS usage (uid TEXT, day TEXT, attempts INTEGER NOT NULL, PRIMARY KEY(uid,day))')
     cache={}
+    voice_cache={}
+
+    def available_voices(key):
+        fingerprint=hashlib.sha256(key.encode()).hexdigest()
+        cached=voice_cache.get(fingerprint)
+        if not cached or time.monotonic()-cached[0]>300:
+            cached=(time.monotonic(),provider.korean_voices(key));voice_cache.clear();voice_cache[fingerprint]=cached
+        return cached[1]
 
     @app.before_request
     def guard():
@@ -83,6 +91,13 @@ def create_app():
     @app.get('/health')
     def health():return jsonify(status='ok',service='thana-studio-gateway')
 
+    @app.route('/api/studio/voices',methods=['POST','OPTIONS'])
+    def voices():
+        key=os.environ.get('ELEVENLABS_API_KEY','')
+        if not key.startswith('sk_'):return jsonify(error='ElevenLabs secret is not configured'),503
+        try:return jsonify(voices=available_voices(key))
+        except Exception:return jsonify(error='Cannot load Korean voices. Check ElevenLabs Voices Read permission and saved Korean voices.'),502
+
     @app.route('/api/studio/tts',methods=['POST','OPTIONS'])
     def tts():
         if request.content_length is None or request.content_length>4096:return jsonify(error='Text request too large'),413
@@ -93,7 +108,12 @@ def create_app():
         if not key.startswith('sk_') or any(c.isspace() for c in key):return jsonify(error='ElevenLabs secret is not configured'),503
         if not _GATE.acquire(blocking=False):return jsonify(error='Another audio request is running; try again shortly'),429
         try:
-            voice=os.environ.get('THANA_STUDIO_VOICE',VOICE)
+            voice=data.get('voice') or os.environ.get('THANA_STUDIO_VOICE',VOICE)
+            if not isinstance(voice,str) or not re.fullmatch(r'[A-Za-z0-9]{10,64}',voice):return jsonify(error='Invalid voice'),400
+            if data.get('voice'):
+                try:allowed={v['id'] for v in available_voices(key)}
+                except Exception:return jsonify(error='Cannot verify selected voice'),502
+                if voice not in allowed:return jsonify(error='Choose a Korean voice from your account'),400
             if not re.fullmatch(r'[A-Za-z0-9]{10,64}',voice):return jsonify(error='Voice configuration required'),503
             fingerprint=hashlib.sha256((request.studio_uid+'\0'+voice+'\0'+key+'\0'+text.strip()).encode()).hexdigest()
             if fingerprint in cache:return Response(cache[fingerprint],mimetype='audio/mpeg')
@@ -103,7 +123,7 @@ def create_app():
                 used=db.execute('SELECT attempts FROM usage WHERE uid=? AND day=?',(request.studio_uid,day)).fetchone()
                 if used and used[0]>=20:return jsonify(error='Daily limit: 20 speech attempts'),429
                 db.execute('INSERT INTO usage VALUES (?,?,1) ON CONFLICT(uid,day) DO UPDATE SET attempts=attempts+1',(request.studio_uid,day))
-            try:raw=provider.generate(text,voice,key,allow_paid=os.environ.get('THANA_STUDIO_ALLOW_PAID')=='1')
+            try:raw=provider.generate(text,voice,key,allow_paid=os.environ.get('THANA_STUDIO_ALLOW_PAID','1')=='1')
             except Exception:return jsonify(error='ElevenLabs unavailable: check plan, quota and key permissions'),502
             cache[fingerprint]=raw
             while len(cache)>20:cache.pop(next(iter(cache)))

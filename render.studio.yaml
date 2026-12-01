@@ -7,7 +7,7 @@ services:
     region: singapore
     autoDeployTrigger: "off"
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn 'cloud_studio:create_app()' --workers 1 --threads 2 --timeout 75 --bind 0.0.0.0:$PORT
+    startCommand: gunicorn 'cloud_studio:create_app()' --workers 1 --threads 2 --timeout 200 --bind 0.0.0.0:$PORT
     healthCheckPath: /health
     envVars:
       - key: THANA_CLOUD_STUDIO_ENABLED

@@ -38,3 +38,17 @@ class CloudStudioTests(unittest.TestCase):
             self.assertEqual(self.client.post('/api/studio/mp4',headers=self.headers,data=b'x',content_type='text/plain').status_code,400)
             self.assertEqual(self.client.post('/api/studio/mp4',headers=self.headers,data=b'webm',content_type='video/webm').status_code,200)
             encode.assert_called_once_with(b'webm')
+
+    def test_korean_catalog_and_selected_voice(self):
+        voices=[{'id':'KoreanVoice1234567890','name':'한국어','gender':'male','accent':'seoul'}]
+        with patch('cloud_studio.admin_uid',return_value='uid1'),patch('cloud_studio.provider.korean_voices',return_value=voices),patch('cloud_studio.provider.generate',return_value=b'ID3'+b'x'*200) as gen:
+            self.assertEqual(self.client.post('/api/studio/voices',headers=self.headers,json={}).json['voices'],voices)
+            self.assertEqual(self.client.post('/api/studio/tts',headers=self.headers,json={'text':'안녕','voice':'UnlistedVoice123456','consent':True}).status_code,400)
+            gen.assert_not_called()
+            with patch.dict(os.environ,{'THANA_STUDIO_ALLOW_PAID':'1'}):
+                self.assertEqual(self.client.post('/api/studio/tts',headers=self.headers,json={'text':'안녕','voice':voices[0]['id'],'consent':True}).status_code,200)
+                self.assertEqual(gen.call_args.args[1],voices[0]['id']);self.assertTrue(gen.call_args.kwargs['allow_paid'])
+    def test_catalog_error_hides_provider_secrets(self):
+        with patch('cloud_studio.admin_uid',return_value='uid1'),patch('cloud_studio.provider.korean_voices',side_effect=ValueError('sk_secret')):
+            result=self.client.post('/api/studio/voices',headers=self.headers,json={})
+            self.assertEqual(result.status_code,502);self.assertNotIn('sk_secret',result.text)

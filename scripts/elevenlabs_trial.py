@@ -11,13 +11,14 @@ import urllib.error
 API = 'https://api.elevenlabs.io/v1/'
 
 
-def call(path, key, payload=None):
+def call(path, key, payload=None, *, version='v1'):
+    if version not in {'v1','v2'}:raise ValueError('Invalid API version')
     headers = {'xi-api-key': key, 'Accept': 'application/json' if payload is None else 'audio/mpeg'}
     data = None
     if payload is not None:
         data = json.dumps(payload).encode()
         headers['Content-Type'] = 'application/json'
-    req = urllib.request.Request(API + path, data=data, headers=headers)
+    req = urllib.request.Request('https://api.elevenlabs.io/' + version + '/' + path, data=data, headers=headers)
     # Refuse redirects so the secret cannot follow an external Location.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
@@ -27,6 +28,22 @@ def call(path, key, payload=None):
         if len(raw) > 5 * 1024 * 1024:
             raise ValueError('Provider response too large')
         return raw, response.headers.get_content_type()
+
+
+def korean_voices(key):
+    # Return only Korean-labelled voices available in this account, never provider URLs.
+    data=json.loads(call('voices?page_size=100&language=ko',key,version='v2')[0])
+    voices=[]
+    for item in data.get('voices',[]):
+        labels=item.get('labels') or {}
+        if str(labels.get('language','')).lower() not in {'ko','kor','korean','한국어'}:continue
+        voice=item.get('voice_id','')
+        if not re.fullmatch(r'[A-Za-z0-9]{10,64}',voice):continue
+        if item.get('is_owner') or item.get('category') in {'cloned','generated'}:continue
+        voices.append({'id':voice,'name':str(item.get('name') or '한국어')[:100],
+                       'gender':str(labels.get('gender',''))[:30],
+                       'accent':str(labels.get('accent',''))[:60]})
+    return sorted(voices,key=lambda v:v['name'])
 
 
 def generate(text, voice, key, allow_paid=False):
@@ -39,7 +56,7 @@ def generate(text, voice, key, allow_paid=False):
         raise ValueError('This trial only permits a Free account')
     remaining = subscription.get('character_limit', 0) - subscription.get('character_count', 0)
     if remaining < len(text) * 2:
-        raise ValueError('Insufficient free quota; no generation requested')
+        raise ValueError('Insufficient included credits; no generation requested')
     raw, kind = call('text-to-speech/' + voice + '?output_format=mp3_44100_128', key,
                      {'text': text.strip(), 'model_id': 'eleven_multilingual_v2',
                       'language_code': 'ko', 'voice_settings': {'stability': .5, 'similarity_boost': .75}})

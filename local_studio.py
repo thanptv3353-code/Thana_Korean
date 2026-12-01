@@ -56,7 +56,7 @@ def create_app(key_path=None):
 
     @app.get('/')
     def index():
-        return Response('''<!doctype html><html lang="lo"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Thana Studio · Mac</title><link rel="stylesheet" href="/quick-start.css"><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Lao:wght@400;600;700&family=Noto+Sans+KR:wght@400;700;900&display=swap" rel="stylesheet"><body><main style="max-width:1280px;margin:auto;padding:20px"><p>Thana Studio · ໃຊ້ໃນ Mac ນີ້ · ElevenLabs Free · ສຽງທົດລອງ Roger Multilingual</p><div id="studio"></div></main><script>const state={isAdmin:true};window.ThanaLocalStudio={token:"'''+token+'''"};</script><script src="/video-studio-core.js"></script><script src="/video-studio-layout.js"></script><script src="/video-studio.js"></script><script>document.querySelector('#studio').append(ThanaVideoStudio.render());</script></body></html>''', mimetype='text/html')
+        return Response('''<!doctype html><html lang="lo"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Thana Studio · Mac</title><link rel="stylesheet" href="/quick-start.css"><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Lao:wght@400;600;700&family=Noto+Sans+KR:wght@400;700;900&display=swap" rel="stylesheet"><body><main style="max-width:1280px;margin:auto;padding:20px"><p>Thana Studio · ໃຊ້ໃນ Mac ນີ້ · ElevenLabs · 한국어</p><div id="studio"></div></main><script>const state={isAdmin:true};window.ThanaLocalStudio={token:"'''+token+'''"};</script><script src="/video-studio-core.js"></script><script src="/video-studio-layout.js"></script><script src="/video-studio.js"></script><script>document.querySelector('#studio').append(ThanaVideoStudio.render());</script></body></html>''', mimetype='text/html')
 
     @app.get('/<name>')
     def static_asset(name):
@@ -67,6 +67,18 @@ def create_app(key_path=None):
     @app.get('/studio-images/birthday-illustration-v1.png')
     def illustration():
         return send_file(ROOT/'firebase_release/studio-images/birthday-illustration-v1.png')
+
+    def private_key():
+        if key_path.is_symlink() or not key_path.is_file() or key_path.stat().st_mode & 0o077 or key_path.stat().st_size>512:
+            raise ValueError('Private owner-only key file is required')
+        key=key_path.read_text().strip()
+        if not key.startswith('sk_') or any(c.isspace() for c in key):raise ValueError('Private key required')
+        return key
+
+    @app.post('/local/voices')
+    def voices():
+        try:return jsonify(voices=provider.korean_voices(private_key()))
+        except Exception:return jsonify(error='Cannot load Korean voices. Check key permissions and My Voices.'),502
 
     @app.post('/local/tts')
     def tts():
@@ -83,16 +95,21 @@ def create_app(key_path=None):
             key=key_path.read_text().strip()
             if not key.startswith('sk_') or any(c.isspace() for c in key):
                 return jsonify(error='Enter the secret API key in the private file'),503
-            fingerprint=hashlib.sha256((key+'\0'+VOICE+'\0'+text.strip()).encode()).hexdigest()
+            voice=data.get('voice') or VOICE
+            if data.get('voice'):
+                try:allowed={v['id'] for v in provider.korean_voices(key)}
+                except Exception:return jsonify(error='Cannot verify selected voice'),502
+                if voice not in allowed:return jsonify(error='Choose a Korean voice from your account'),400
+            fingerprint=hashlib.sha256((key+'\0'+voice+'\0'+text.strip()).encode()).hexdigest()
             if fingerprint in cache:
                 return Response(cache[fingerprint],mimetype='audio/mpeg')
             if attempts>=20:
                 return jsonify(error='20 generation attempts reached; restart only after reviewing usage'),429
             attempts+=1
             try:
-                raw=provider.generate(text,VOICE,key)
+                raw=provider.generate(text,voice,key,allow_paid=True)
             except Exception:
-                return jsonify(error='ElevenLabs failed: check Free plan, quota and User Read / Text to Speech permissions. No automatic retry.'),502
+                return jsonify(error='ElevenLabs failed: check plan, credits and User Read / Text to Speech permissions. No automatic retry.'),502
             cache[fingerprint]=raw
             return Response(raw,mimetype='audio/mpeg')
         finally:
