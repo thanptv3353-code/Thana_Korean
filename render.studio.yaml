@@ -1,0 +1,18 @@
+# Dedicated gateway. No original lessons/accounts/database are hosted here.
+services:
+  - type: web
+    name: thana-studio-gateway
+    runtime: python
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn 'cloud_studio:create_app()' --workers 1 --threads 2 --timeout 75 --bind 0.0.0.0:$PORT
+    healthCheckPath: /health
+    envVars:
+      - key: THANA_CLOUD_STUDIO_ENABLED
+        value: "0"
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: THANA_FIREBASE_WEB_API_KEY
+        sync: false

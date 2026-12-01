@@ -1,0 +1,25 @@
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+spec=importlib.util.spec_from_file_location('trial',Path(__file__).parents[1]/'scripts/elevenlabs_trial.py')
+trial=importlib.util.module_from_spec(spec);spec.loader.exec_module(trial)
+
+class ElevenLabsTrialTests(unittest.TestCase):
+    def test_free_generation(self):
+        with patch.object(trial,'call',side_effect=[(json.dumps({'tier':'free','character_limit':10000,'character_count':0}).encode(),'application/json'),(b'ID3'+b'x'*200,'audio/mpeg')]) as call:
+            self.assertTrue(trial.generate('안녕하세요.','a'*20,'secret').startswith(b'ID3'))
+            payload=call.call_args.args[2]
+            self.assertEqual(payload['language_code'],'ko')
+            self.assertNotIn('secret',json.dumps(payload))
+    def test_paid_and_exhausted_accounts_never_generate(self):
+        for tier,remaining in [('starter',10000),('free',0)]:
+            with patch.object(trial,'call',return_value=(json.dumps({'tier':tier,'character_limit':remaining,'character_count':0}).encode(),'application/json')) as call:
+                with self.assertRaises(ValueError):trial.generate('안녕하세요.','a'*20,'secret')
+                self.assertEqual(call.call_count,1)
+    def test_invalid_input_never_calls_provider(self):
+        with patch.object(trial,'call') as call:
+            for text,voice in [('hello','a'*20),('안녕','../voice'),('가'*241,'a'*20)]:
+                with self.assertRaises(ValueError):trial.generate(text,voice,'secret')
+            call.assert_not_called()

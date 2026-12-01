@@ -1,0 +1,86 @@
+"""Private local Korean TTS trial. Never place the key in Hosting/browser source."""
+import argparse
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import urllib.request
+import urllib.error
+
+API = 'https://api.elevenlabs.io/v1/'
+
+
+def call(path, key, payload=None):
+    headers = {'xi-api-key': key, 'Accept': 'application/json' if payload is None else 'audio/mpeg'}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers['Content-Type'] = 'application/json'
+    req = urllib.request.Request(API + path, data=data, headers=headers)
+    # Refuse redirects so the secret cannot follow an external Location.
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=45) as response:
+        raw = response.read(5 * 1024 * 1024 + 1)
+        if len(raw) > 5 * 1024 * 1024:
+            raise ValueError('Provider response too large')
+        return raw, response.headers.get_content_type()
+
+
+def generate(text, voice, key, allow_paid=False):
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 240 or not re.search('[가-힣]', text):
+        raise ValueError('Use 1–240 characters of Korean text')
+    if not re.fullmatch(r'[A-Za-z0-9]{10,64}', voice):
+        raise ValueError('Invalid voice ID')
+    subscription = json.loads(call('user/subscription', key)[0])
+    if subscription.get('tier') != 'free' and not allow_paid:
+        raise ValueError('This trial only permits a Free account')
+    remaining = subscription.get('character_limit', 0) - subscription.get('character_count', 0)
+    if remaining < len(text) * 2:
+        raise ValueError('Insufficient free quota; no generation requested')
+    raw, kind = call('text-to-speech/' + voice + '?output_format=mp3_44100_128', key,
+                     {'text': text.strip(), 'model_id': 'eleven_multilingual_v2',
+                      'language_code': 'ko', 'voice_settings': {'stability': .5, 'similarity_boost': .75}})
+    if kind not in ('audio/mpeg', 'audio/mp3') or len(raw) < 100:
+        raise ValueError('Provider did not return MP3 audio')
+    return raw
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--key-file', type=Path, help='Private owner-only UTF-8 key file; never a public asset')
+    parser.add_argument('--text', required=True)
+    parser.add_argument('--voice', required=True, help='Korean stock voice ID from ElevenLabs')
+    parser.add_argument('--output', required=True, type=Path, help='Private output path outside public Hosting')
+    args = parser.parse_args()
+    workspace = Path(__file__).resolve().parents[1]
+    target = args.output.expanduser().resolve()
+    # output/ is excluded from source bundles; otherwise require a directory outside this repo.
+    if workspace in target.parents and workspace / 'output' not in target.parents:
+        parser.error('Use output/ or a private directory outside this repository')
+    if target.exists():
+        parser.error('Output already exists; choose a new filename')
+    if args.key_file:
+        private = args.key_file.expanduser()
+        if private.is_symlink() or not private.is_file() or private.stat().st_mode & 0o077 or private.stat().st_size > 512:
+            parser.error('Key file must be a private owner-only file, maximum 512 bytes')
+        key = private.read_text(encoding='utf-8').strip()
+        if not key or any(c.isspace() for c in key):
+            parser.error('Key file is empty or invalid; enter the key privately first')
+    else:
+        key = os.environ.get('ELEVENLABS_API_KEY') or getpass.getpass('ElevenLabs API key (hidden, not saved): ')
+    try:
+        raw = generate(args.text, args.voice, key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(raw)
+        print('Saved Korean trial audio:', target)
+    except (ValueError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+        parser.exit(1, 'Trial failed. Check Free plan, quota, key permissions and Korean voice availability. No automatic retries.\n')
+
+
+if __name__ == '__main__':
+    main()
