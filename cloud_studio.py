@@ -12,7 +12,7 @@ import urllib.request
 
 from flask import Flask, Response, jsonify, request
 
-from local_studio import provider, VOICE, encode_mp4
+from local_studio import provider, VOICE, encode_mp4, slow_audio
 
 PROJECT='korean-lao-exam'
 ORIGIN='https://thanakorean.com'
@@ -128,6 +128,16 @@ def create_app():
             cache[fingerprint]=raw
             while len(cache)>20:cache.pop(next(iter(cache)))
             return Response(raw,mimetype='audio/mpeg')
+        finally:_GATE.release()
+    @app.route('/api/studio/slow-audio',methods=['POST','OPTIONS'])
+    def slow():
+        if request.content_length is None or request.content_length>6*1024*1024:
+            return jsonify(error='Audio maximum 6 MB'),413
+        if request.mimetype!='audio/wav' or request.args.get('rate') not in {'0.7','0.8','0.9'}:
+            return jsonify(error='Choose 70%, 80% or 90% and PCM WAV'),400
+        if not _GATE.acquire(blocking=False):return jsonify(error='Another operation is running'),429
+        try:return Response(slow_audio(request.get_data(),float(request.args['rate'])),mimetype='audio/wav')
+        except ValueError:return jsonify(error='Slow audio conversion failed'),400
         finally:_GATE.release()
     @app.route('/api/studio/mp4',methods=['POST','OPTIONS'])
     def mp4():

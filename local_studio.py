@@ -1,4 +1,6 @@
 """Loopback-only THANA Studio. Never deploy this personal desktop launcher."""
+import io
+import wave
 import hashlib
 import importlib.util
 import os
@@ -27,6 +29,31 @@ def encode_mp4(raw):
         try:result=subprocess.run(args,capture_output=True,timeout=180)
         except (OSError,subprocess.TimeoutExpired) as e:raise ValueError('Conversion unavailable') from e
         if result.returncode or not dst.exists() or dst.stat().st_size>=120*1024*1024:raise ValueError('Invalid video output')
+        return dst.read_bytes()
+
+
+def slow_audio(raw, rate):
+    """Render pitch-preserving slow speech once, avoiding browser live stretching."""
+    if rate not in (.7, .8, .9) or not raw or len(raw)>6*1024*1024:
+        raise ValueError('Invalid slow audio')
+    try:
+        with wave.open(io.BytesIO(raw), 'rb') as audio:
+            if (audio.getnchannels() not in (1,2) or audio.getsampwidth()!=2
+                    or not 8000<=audio.getframerate()<=48000
+                    or not 0<audio.getnframes()/audio.getframerate()<=30):
+                raise ValueError('Invalid audio limits')
+    except (wave.Error, EOFError) as e:
+        raise ValueError('Use PCM WAV audio') from e
+    with tempfile.TemporaryDirectory(prefix='thana-slow-audio-') as d:
+        src=Path(d)/'input.wav';dst=Path(d)/'output.wav';src.write_bytes(raw)
+        args=[imageio_ffmpeg.get_ffmpeg_exe(),'-nostdin','-v','error','-y',
+              '-protocol_whitelist','file,pipe','-threads','1','-i',str(src),
+              '-map','0:a:0','-af',f'atempo={rate}','-t','44','-ar','48000',
+              '-ac','1','-c:a','pcm_s16le','-map_metadata','-1',str(dst)]
+        try: result=subprocess.run(args,capture_output=True,timeout=30)
+        except (OSError,subprocess.TimeoutExpired) as e: raise ValueError('Slow audio unavailable') from e
+        if result.returncode or not dst.exists() or not 44<dst.stat().st_size<6*1024*1024:
+            raise ValueError('Slow audio conversion failed')
         return dst.read_bytes()
 
 
@@ -114,6 +141,17 @@ def create_app(key_path=None):
             return Response(raw,mimetype='audio/mpeg')
         finally:
             lock.release()
+
+    @app.post('/local/slow-audio')
+    def slow():
+        if request.content_length is None or request.content_length>6*1024*1024:
+            return jsonify(error='Audio maximum 6 MB'),413
+        if request.mimetype!='audio/wav' or request.args.get('rate') not in {'0.7','0.8','0.9'}:
+            return jsonify(error='Choose 70%, 80% or 90% and PCM WAV'),400
+        if not lock.acquire(blocking=False):return jsonify(error='Another operation is running'),429
+        try:return Response(slow_audio(request.get_data(),float(request.args['rate'])),mimetype='audio/wav')
+        except ValueError:return jsonify(error='Slow audio conversion failed'),400
+        finally:lock.release()
 
     @app.post('/local/mp4')
     def mp4():
