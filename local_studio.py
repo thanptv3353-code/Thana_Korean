@@ -1,5 +1,6 @@
 """Loopback-only THANA Studio. Never deploy this personal desktop launcher."""
 import io
+import re
 import wave
 import hashlib
 import importlib.util
@@ -64,7 +65,7 @@ def create_app(key_path=None):
     key_path = Path(key_path or ROOT/'output/video-studio/private/elevenlabs-key.txt')
     lock = threading.Lock()
     cache = {}
-    attempts = 0
+    attempts = {'ko':0,'lo':0}
 
     @app.before_request
     def local_only():
@@ -104,15 +105,17 @@ def create_app(key_path=None):
 
     @app.post('/local/voices')
     def voices():
-        try:return jsonify(voices=provider.korean_voices(private_key()))
+        language=(request.get_json(silent=True) or {}).get('language','ko')
+        if language not in ('ko','lo'):return jsonify(error='Choose Korean or Lao'),400
+        try:return jsonify(voices=provider.korean_voices(private_key()) if language=='ko' else provider.lao_voices(private_key()))
         except Exception:return jsonify(error='Cannot load Korean voices. Check key permissions and My Voices.'),502
 
     @app.post('/local/tts')
     def tts():
         nonlocal attempts
         data=request.get_json(silent=True) or {}
-        text=data.get('text')
-        if data.get('consent') is not True or not isinstance(text,str) or not 1<=len(text.strip())<=240:
+        text=data.get('text');language=data.get('language','ko')
+        if data.get('consent') is not True or not isinstance(text,str) or not 1<=len(text.strip())<=240 or language not in ('ko','lo') or not re.search('[가-힣]' if language=='ko' else '[\u0e80-\u0eff]',text):
             return jsonify(error='Confirm sending 1–240 Korean characters to ElevenLabs'),400
         if not lock.acquire(blocking=False):
             return jsonify(error='Another operation is running'),429
@@ -124,17 +127,17 @@ def create_app(key_path=None):
                 return jsonify(error='Enter the secret API key in the private file'),503
             voice=data.get('voice') or VOICE
             if data.get('voice'):
-                try:allowed={v['id'] for v in provider.korean_voices(key)}
+                try:allowed={v['id'] for v in (provider.korean_voices(key) if language=='ko' else provider.lao_voices(key))}
                 except Exception:return jsonify(error='Cannot verify selected voice'),502
                 if voice not in allowed:return jsonify(error='Choose a Korean voice from your account'),400
-            fingerprint=hashlib.sha256((key+'\0'+voice+'\0'+text.strip()).encode()).hexdigest()
+            fingerprint=hashlib.sha256((key+'\0'+voice+'\0'+language+'\0'+text.strip()).encode()).hexdigest()
             if fingerprint in cache:
                 return Response(cache[fingerprint],mimetype='audio/mpeg')
-            if attempts>=20:
+            if attempts[language]>=20:
                 return jsonify(error='20 generation attempts reached; restart only after reviewing usage'),429
-            attempts+=1
+            attempts[language]+=1
             try:
-                raw=provider.generate(text,voice,key,allow_paid=True)
+                raw=provider.generate(text,voice,key,allow_paid=True,**({'language':'lo'} if language=='lo' else {}))
             except Exception:
                 return jsonify(error='ElevenLabs failed: check plan, credits and User Read / Text to Speech permissions. No automatic retry.'),502
             cache[fingerprint]=raw

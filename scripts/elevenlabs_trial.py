@@ -46,8 +46,20 @@ def korean_voices(key):
     return sorted(voices,key=lambda v:v['name'])
 
 
-def generate(text, voice, key, allow_paid=False):
-    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 240 or not re.search('[가-힣]', text):
+def lao_voices(key):
+    # Stock account voices can speak Lao with v4; do not label them native Lao.
+    data=json.loads(call('voices?page_size=100',key,version='v2')[0])
+    voices=[]
+    for item in data.get('voices',[]):
+        voice=item.get('voice_id','');labels=item.get('labels') or {}
+        if not re.fullmatch(r'[A-Za-z0-9]{10,64}',voice) or item.get('is_owner') or item.get('category') in {'cloned','generated'}:continue
+        voices.append({'id':voice,'name':str(item.get('name') or 'Voice')[:100],
+                       'gender':str(labels.get('gender',''))[:30], 'accent':str(labels.get('accent',''))[:60]})
+    return sorted(voices,key=lambda v:v['name'])
+
+
+def generate(text, voice, key, allow_paid=False, language='ko'):
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 240 or language not in ('ko','lo') or not re.search('[가-힣]' if language=='ko' else '[\u0e80-\u0eff]', text):
         raise ValueError('Use 1–240 characters of Korean text')
     if not re.fullmatch(r'[A-Za-z0-9]{10,64}', voice):
         raise ValueError('Invalid voice ID')
@@ -58,8 +70,8 @@ def generate(text, voice, key, allow_paid=False):
     if remaining < len(text) * 2:
         raise ValueError('Insufficient included credits; no generation requested')
     raw, kind = call('text-to-speech/' + voice + '?output_format=mp3_44100_128', key,
-                     {'text': text.strip(), 'model_id': 'eleven_multilingual_v2',
-                      'language_code': 'ko', 'voice_settings': {'stability': .5, 'similarity_boost': .75}})
+                     {'text': text.strip(), 'model_id': 'eleven_multilingual_v2' if language=='ko' else 'eleven_v4',
+                      'language_code': language, 'voice_settings': {'stability': .5, 'similarity_boost': .75}})
     if kind not in ('audio/mpeg', 'audio/mp3') or len(raw) < 100:
         raise ValueError('Provider did not return MP3 audio')
     return raw
