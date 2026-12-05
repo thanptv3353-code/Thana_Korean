@@ -50,6 +50,7 @@ def admin_uid(token, api_key):
 def create_app():
     app=Flask(__name__,static_folder=None)
     app.config['MAX_CONTENT_LENGTH']=120*1024*1024
+    app.config['STUDIO_DAILY_SPEECH_LIMIT']=1000
     database=Path(os.environ.get('THANA_STUDIO_USAGE_DB',str(Path(tempfile.gettempdir())/'thana-studio-usage.sqlite3')))
     database.parent.mkdir(parents=True,exist_ok=True)
     with sqlite3.connect(database) as db:
@@ -123,7 +124,7 @@ def create_app():
             with sqlite3.connect(database) as db:
                 db.execute('BEGIN IMMEDIATE')
                 used=db.execute('SELECT attempts FROM usage WHERE uid=? AND day=?',(usage_uid,day)).fetchone()
-                if used and used[0]>=20:return jsonify(error='Daily limit: 20 speech attempts'),429
+                if used and used[0]>=app.config['STUDIO_DAILY_SPEECH_LIMIT']:return jsonify(error=f"Daily limit: {app.config['STUDIO_DAILY_SPEECH_LIMIT']} speech attempts"),429
                 db.execute('INSERT INTO usage VALUES (?,?,1) ON CONFLICT(uid,day) DO UPDATE SET attempts=attempts+1',(usage_uid,day))
             try:raw=provider.generate(text,voice,key,allow_paid=os.environ.get('THANA_STUDIO_ALLOW_PAID','1')=='1',**({'language':'lo'} if language=='lo' else {}))
             except Exception:return jsonify(error='Lao speech requires Eleven v4 access; check plan, quota and key permissions' if language=='lo' else 'ElevenLabs unavailable: check plan, quota and key permissions'),502
